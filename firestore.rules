@@ -1,0 +1,548 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidChatId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.size() == 5 && t.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function isValidPlatform(p) {
+      return p in ['TikTok', 'Instagram', 'X', 'YouTube'];
+    }
+
+    function isValidContentStatus(s) {
+      return s in ['draft', 'review', 'revision', 'approved', 'published'];
+    }
+
+    function isValidRole(r) {
+      return r in ['ketua', 'staff'];
+    }
+
+    // --- Relational Helpers ---
+    function isTeamMember(teamId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid));
+    }
+
+    function isTeamKetua(teamId) {
+      return isTeamMember(teamId) &&
+        get(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid)).data.role == 'ketua';
+    }
+
+    function isValidAcceptedTeamInvite(inviteId, teamId) {
+      return isValidId(inviteId) &&
+        exists(/databases/$(database)/documents/invitations/$(inviteId)) &&
+        get(/databases/$(database)/documents/invitations/$(inviteId)).data.type == 'team' &&
+        get(/databases/$(database)/documents/invitations/$(inviteId)).data.teamId == teamId &&
+        get(/databases/$(database)/documents/invitations/$(inviteId)).data.toEmail == request.auth.token.email &&
+        get(/databases/$(database)/documents/invitations/$(inviteId)).data.status == 'pending' &&
+        getAfter(/databases/$(database)/documents/invitations/$(inviteId)).data.status == 'accepted';
+    }
+
+    function isValidAcceptedFriendInvite(inviteId, fromUid, toEmail) {
+      return isValidId(inviteId) &&
+        exists(/databases/$(database)/documents/invitations/$(inviteId)) &&
+        get(/databases/$(database)/documents/invitations/$(inviteId)).data.fromUid == fromUid &&
+        get(/databases/$(database)/documents/invitations/$(inviteId)).data.toEmail == toEmail &&
+        get(/databases/$(database)/documents/invitations/$(inviteId)).data.status == 'pending' &&
+        getAfter(/databases/$(database)/documents/invitations/$(inviteId)).data.status == 'accepted';
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'username', 'email', 'photoUrl', 'bio', 'reminderLeadHours', 'timezone', 'defaultPlatform', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'username', 'email', 'photoUrl', 'bio', 'reminderLeadHours', 'timezone', 'defaultPlatform', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_.]+$') &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.photoUrl is string && data.photoUrl.size() <= 200000 &&
+        data.bio is string && data.bio.size() <= 240 &&
+        data.reminderLeadHours is number && data.reminderLeadHours >= 1 && data.reminderLeadHours <= 168 &&
+        data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 20 &&
+        isValidPlatform(data.defaultPlatform) &&
+        data.notificationsEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'username', 'photoUrl', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'username', 'photoUrl', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_.]+$') &&
+        data.photoUrl is string && data.photoUrl.size() <= 200000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmailLookup(data) {
+      return data.keys().hasAll(['uid', 'name', 'username', 'photoUrl', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'username', 'photoUrl', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
+        data.photoUrl is string && data.photoUrl.size() <= 200000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamRef(data, expectedTeamId) {
+      return data.keys().hasAll(['teamId', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['teamId', 'role', 'joinedAt']) &&
+        isValidId(data.teamId) &&
+        data.teamId == expectedTeamId &&
+        isValidRole(data.role) &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidFriendConnection(data, expectedFriendUid) {
+      return data.keys().hasAll(['friendUid', 'name', 'username', 'photoUrl', 'inviteId', 'connectedAt']) &&
+        data.keys().hasOnly(['friendUid', 'name', 'username', 'photoUrl', 'inviteId', 'connectedAt']) &&
+        isValidId(data.friendUid) &&
+        data.friendUid == expectedFriendUid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
+        data.photoUrl is string && data.photoUrl.size() <= 200000 &&
+        isValidId(data.inviteId) &&
+        data.connectedAt is timestamp;
+    }
+
+    function isValidTeam(data, expectedTeamId) {
+      return data.keys().hasAll(['id', 'name', 'description', 'iconType', 'iconValue', 'iconBg', 'workspaceCount', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'iconType', 'iconValue', 'iconBg', 'workspaceCount', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == expectedTeamId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 240 &&
+        data.iconType in ['preset', 'image', 'emoji'] &&
+        data.iconValue is string && data.iconValue.size() >= 1 && data.iconValue.size() <= 200000 &&
+        data.iconBg is string && data.iconBg.size() >= 4 && data.iconBg.size() <= 20 &&
+        data.workspaceCount is number && data.workspaceCount >= 1 && data.workspaceCount <= 50 &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamMember(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'name', 'username', 'photoUrl', 'role', 'inviteId', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'username', 'photoUrl', 'role', 'inviteId', 'joinedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == expectedUid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
+        data.photoUrl is string && data.photoUrl.size() <= 200000 &&
+        isValidRole(data.role) &&
+        data.inviteId is string && data.inviteId.size() <= 128 &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidContentItem(data, expectedId) {
+      return data.keys().hasAll(['id', 'title', 'caption', 'platform', 'contentType', 'scheduledDate', 'scheduledTime', 'deadlineDate', 'status', 'revisionNote', 'thumbnailKey', 'assigneeUid', 'assigneeName', 'createdByUid', 'reminderEnabled', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'title', 'caption', 'platform', 'contentType', 'scheduledDate', 'scheduledTime', 'deadlineDate', 'status', 'revisionNote', 'thumbnailKey', 'assigneeUid', 'assigneeName', 'createdByUid', 'reminderEnabled', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == expectedId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.caption is string && data.caption.size() <= 2000 &&
+        isValidPlatform(data.platform) &&
+        data.contentType is string && data.contentType.size() >= 1 && data.contentType.size() <= 60 &&
+        isValidDateStr(data.scheduledDate) &&
+        isValidTimeStr(data.scheduledTime) &&
+        isValidDateStr(data.deadlineDate) &&
+        isValidContentStatus(data.status) &&
+        data.revisionNote is string && data.revisionNote.size() <= 500 &&
+        data.thumbnailKey is string && data.thumbnailKey.size() <= 200000 &&
+        isValidId(data.assigneeUid) &&
+        data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 80 &&
+        isValidId(data.createdByUid) &&
+        data.reminderEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContentComment(data, expectedId) {
+      return data.keys().hasAll(['id', 'authorUid', 'authorName', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'authorUid', 'authorName', 'text', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == expectedId &&
+        isValidId(data.authorUid) &&
+        data.authorUid == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidInvitation(data, expectedId) {
+      return data.keys().hasAll(['id', 'type', 'fromUid', 'fromName', 'fromUsername', 'fromPhotoUrl', 'toEmail', 'teamId', 'teamName', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'type', 'fromUid', 'fromName', 'fromUsername', 'fromPhotoUrl', 'toEmail', 'teamId', 'teamName', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == expectedId &&
+        data.type in ['team', 'friend'] &&
+        isValidId(data.fromUid) &&
+        data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 80 &&
+        data.fromUsername is string && data.fromUsername.size() >= 1 && data.fromUsername.size() <= 40 &&
+        data.fromPhotoUrl is string && data.fromPhotoUrl.size() <= 200000 &&
+        data.toEmail is string && data.toEmail.size() >= 3 && data.toEmail.size() <= 160 &&
+        data.teamId is string && data.teamId.size() <= 128 &&
+        data.teamName is string && data.teamName.size() <= 80 &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, expectedId) {
+      return data.keys().hasAll(['id', 'senderUid', 'senderName', 'senderPhotoUrl', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'senderUid', 'senderName', 'senderPhotoUrl', 'text', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == expectedId &&
+        isValidId(data.senderUid) &&
+        data.senderUid == request.auth.uid &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.senderPhotoUrl is string && data.senderPhotoUrl.size() <= 200000 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDirectChat(data, expectedId) {
+      return data.keys().hasAll(['id', 'participant1', 'participant2', 'lastMessage', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'participant1', 'participant2', 'lastMessage', 'createdAt', 'updatedAt']) &&
+        isValidChatId(data.id) &&
+        data.id == expectedId &&
+        isValidId(data.participant1) &&
+        isValidId(data.participant2) &&
+        data.participant1 != data.participant2 &&
+        data.lastMessage is string && data.lastMessage.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Private User Profile & Subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) && isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) && isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'photoUrl', 'bio', 'reminderLeadHours', 'timezone', 'defaultPlatform', 'notificationsEnabled', 'updatedAt']);
+      allow delete: if false;
+
+      // User's team membership index
+      match /teamRefs/{teamId} {
+        allow get: if isValidId(userId) && isValidId(teamId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(teamId) && isOwner(userId) && isVerified() &&
+          isValidTeamRef(incoming(), teamId) &&
+          incoming().joinedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/teams/$(teamId)/members/$(userId));
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(teamId) &&
+          (isOwner(userId) || isTeamKetua(teamId));
+      }
+
+      // User's connected friends
+      match /friends/{friendUid} {
+        allow get: if isValidId(userId) && isValidId(friendUid) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(friendUid) && isVerified() &&
+          isValidFriendConnection(incoming(), friendUid) &&
+          incoming().connectedAt == request.time &&
+          userId != friendUid &&
+          (
+            (isOwner(userId) && isValidAcceptedFriendInvite(incoming().inviteId, friendUid, request.auth.token.email)) ||
+            (friendUid == request.auth.uid && isValidAcceptedFriendInvite(incoming().inviteId, userId, request.auth.token.email))
+          );
+        allow update: if isValidId(userId) && isValidId(friendUid) && isOwner(userId) && isVerified() &&
+          isValidFriendConnection(incoming(), friendUid) &&
+          incoming().friendUid == existing().friendUid &&
+          incoming().inviteId == existing().inviteId &&
+          incoming().connectedAt == existing().connectedAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'photoUrl']);
+        allow delete: if isValidId(userId) && isValidId(friendUid) && isOwner(userId);
+      }
+
+      // Personal (Individual Mode) scheduled contents
+      match /contents/{contentId} {
+        allow get: if isValidId(userId) && isValidId(contentId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(contentId) && isOwner(userId) && isVerified() &&
+          isValidContentItem(incoming(), contentId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().assigneeUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(contentId) && isOwner(userId) && isVerified() &&
+          isValidContentItem(incoming(), contentId) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'caption', 'platform', 'contentType', 'scheduledDate', 'scheduledTime', 'deadlineDate', 'status', 'revisionNote', 'thumbnailKey', 'reminderEnabled', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(contentId) && isOwner(userId) && isVerified();
+      }
+    }
+
+    // 2. Non-PII Public Profiles
+    match /publicProfiles/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) && isVerified() &&
+        isValidPublicProfile(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) && isVerified() &&
+        isValidPublicProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'photoUrl', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 3. Hashed Email Lookup (Zero-PII)
+    match /emailLookup/{emailHash} {
+      allow get: if isValidId(emailHash) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(emailHash) && isVerified() &&
+        isValidEmailLookup(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(emailHash) && isVerified() &&
+        isValidEmailLookup(incoming()) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'photoUrl', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 4. Team Workspaces & Subcollections
+    match /teams/{teamId} {
+      allow get: if isValidId(teamId) && isTeamMember(teamId);
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(teamId) && isVerified() &&
+        isValidTeam(incoming(), teamId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid));
+      allow update: if isValidId(teamId) && isVerified() && isTeamKetua(teamId) &&
+        isValidTeam(incoming(), teamId) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'iconType', 'iconValue', 'iconBg', 'workspaceCount', 'updatedAt']);
+      allow delete: if isValidId(teamId) && isVerified() &&
+        resource.data.ownerUid == request.auth.uid;
+
+      // Team Members
+      match /members/{memberUid} {
+        allow get: if isValidId(teamId) && isValidId(memberUid) && isTeamMember(teamId);
+        allow list: if isValidId(teamId) && isTeamMember(teamId);
+        allow create: if isValidId(teamId) && isValidId(memberUid) && isVerified() &&
+          isValidTeamMember(incoming(), memberUid) &&
+          incoming().joinedAt == request.time &&
+          (
+            (memberUid == request.auth.uid && incoming().role == 'ketua' &&
+              getAfter(/databases/$(database)/documents/teams/$(teamId)).data.ownerUid == request.auth.uid) ||
+            (memberUid == request.auth.uid && incoming().role == 'staff' &&
+              isValidAcceptedTeamInvite(incoming().inviteId, teamId))
+          );
+        allow update: if isValidId(teamId) && isValidId(memberUid) && isVerified() &&
+          isValidTeamMember(incoming(), memberUid) &&
+          incoming().uid == existing().uid &&
+          incoming().inviteId == existing().inviteId &&
+          incoming().joinedAt == existing().joinedAt &&
+          (
+            (isTeamKetua(teamId) && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'name', 'username', 'photoUrl'])) ||
+            (memberUid == request.auth.uid && incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'photoUrl']))
+          );
+        allow delete: if isValidId(teamId) && isValidId(memberUid) && isVerified() &&
+          ((isTeamKetua(teamId) && memberUid != get(/databases/$(database)/documents/teams/$(teamId)).data.ownerUid) ||
+           (memberUid == request.auth.uid && memberUid != get(/databases/$(database)/documents/teams/$(teamId)).data.ownerUid));
+      }
+
+      // Team Scheduled Contents (Tiered RBAC: Ketua Tim vs Staff)
+      match /contents/{contentId} {
+        allow get: if isValidId(teamId) && isValidId(contentId) && isTeamMember(teamId);
+        allow list: if isValidId(teamId) && isTeamMember(teamId);
+        allow create: if isValidId(teamId) && isValidId(contentId) && isVerified() && isTeamMember(teamId) &&
+          isValidContentItem(incoming(), contentId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isTeamKetua(teamId) || incoming().status in ['draft', 'review']);
+        allow update: if isValidId(teamId) && isValidId(contentId) && isVerified() && isTeamMember(teamId) &&
+          isValidContentItem(incoming(), contentId) &&
+          incoming().id == existing().id &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Tier 1: Ketua Tim can manage, review, approve, revise, and publish
+            (isTeamKetua(teamId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'caption', 'platform', 'contentType', 'scheduledDate', 'scheduledTime', 'deadlineDate', 'status', 'revisionNote', 'thumbnailKey', 'assigneeUid', 'assigneeName', 'reminderEnabled', 'updatedAt'])) ||
+            // Tier 2: Staff can edit non-published content and submit for review (cannot self-approve or publish)
+            (existing().status != 'published' &&
+              incoming().status in ['draft', 'review'] &&
+              incoming().revisionNote == existing().revisionNote &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'caption', 'platform', 'contentType', 'scheduledDate', 'scheduledTime', 'deadlineDate', 'status', 'thumbnailKey', 'reminderEnabled', 'updatedAt']))
+          );
+        allow delete: if isValidId(teamId) && isValidId(contentId) && isVerified() &&
+          (isTeamKetua(teamId) || (isTeamMember(teamId) && existing().createdByUid == request.auth.uid && existing().status != 'published'));
+
+        // Content discussion & revision comments
+        match /comments/{commentId} {
+          allow get: if isValidId(teamId) && isValidId(contentId) && isValidId(commentId) && isTeamMember(teamId);
+          allow list: if isValidId(teamId) && isValidId(contentId) && isTeamMember(teamId);
+          allow create: if isValidId(teamId) && isValidId(contentId) && isValidId(commentId) && isVerified() &&
+            isTeamMember(teamId) &&
+            exists(/databases/$(database)/documents/teams/$(teamId)/contents/$(contentId)) &&
+            isValidContentComment(incoming(), commentId) &&
+            incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isValidId(teamId) && isValidId(contentId) && isValidId(commentId) && isVerified() &&
+            (isTeamKetua(teamId) || existing().authorUid == request.auth.uid);
+        }
+      }
+
+      // Team Group Chat Messages
+      match /messages/{messageId} {
+        allow get: if isValidId(teamId) && isValidId(messageId) && isTeamMember(teamId);
+        allow list: if isValidId(teamId) && isTeamMember(teamId);
+        allow create: if isValidId(teamId) && isValidId(messageId) && isVerified() && isTeamMember(teamId) &&
+          isValidChatMessage(incoming(), messageId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(teamId) && isValidId(messageId) && isVerified() &&
+          (isTeamKetua(teamId) || existing().senderUid == request.auth.uid);
+      }
+    }
+
+    // 5. Email Invitations (Team & Friend)
+    match /invitations/{inviteId} {
+      allow get: if isValidId(inviteId) && isSignedIn() &&
+        (existing().fromUid == request.auth.uid || (isVerified() && existing().toEmail == request.auth.token.email));
+      allow list: if isSignedIn() &&
+        (resource.data.fromUid == request.auth.uid || (isVerified() && resource.data.toEmail == request.auth.token.email));
+      allow create: if isValidId(inviteId) && isVerified() &&
+        isValidInvitation(incoming(), inviteId) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().toEmail != request.auth.token.email &&
+        (incoming().type == 'friend' || (isValidId(incoming().teamId) && isTeamKetua(incoming().teamId)));
+      allow update: if isValidId(inviteId) && isVerified() &&
+        isValidInvitation(incoming(), inviteId) &&
+        existing().status == 'pending' &&
+        incoming().status in ['accepted', 'declined'] &&
+        existing().toEmail == request.auth.token.email &&
+        incoming().id == existing().id &&
+        incoming().type == existing().type &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().fromName == existing().fromName &&
+        incoming().fromUsername == existing().fromUsername &&
+        incoming().fromPhotoUrl == existing().fromPhotoUrl &&
+        incoming().toEmail == existing().toEmail &&
+        incoming().teamId == existing().teamId &&
+        incoming().teamName == existing().teamName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(inviteId) && isVerified() &&
+        existing().fromUid == request.auth.uid &&
+        existing().status == 'pending';
+    }
+
+    // 6. 1-on-1 Direct Friend Chats
+    match /chats/{chatId} {
+      allow get: if isValidChatId(chatId) && isSignedIn() &&
+        (existing().participant1 == request.auth.uid || existing().participant2 == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (resource.data.participant1 == request.auth.uid || resource.data.participant2 == request.auth.uid);
+      allow create: if isValidChatId(chatId) && isVerified() &&
+        isValidDirectChat(incoming(), chatId) &&
+        (incoming().participant1 == request.auth.uid || incoming().participant2 == request.auth.uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          exists(/databases/$(database)/documents/users/$(incoming().participant1)/friends/$(incoming().participant2)) ||
+          exists(/databases/$(database)/documents/users/$(incoming().participant2)/friends/$(incoming().participant1))
+        );
+      allow update: if isValidChatId(chatId) && isVerified() &&
+        isValidDirectChat(incoming(), chatId) &&
+        (existing().participant1 == request.auth.uid || existing().participant2 == request.auth.uid) &&
+        incoming().id == existing().id &&
+        incoming().participant1 == existing().participant1 &&
+        incoming().participant2 == existing().participant2 &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'updatedAt']);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get: if isValidChatId(chatId) && isValidId(messageId) && isSignedIn() &&
+          (get(/databases/$(database)/documents/chats/$(chatId)).data.participant1 == request.auth.uid ||
+           get(/databases/$(database)/documents/chats/$(chatId)).data.participant2 == request.auth.uid);
+        allow list: if isValidChatId(chatId) && isSignedIn() &&
+          (get(/databases/$(database)/documents/chats/$(chatId)).data.participant1 == request.auth.uid ||
+           get(/databases/$(database)/documents/chats/$(chatId)).data.participant2 == request.auth.uid);
+        allow create: if isValidChatId(chatId) && isValidId(messageId) && isVerified() &&
+          (get(/databases/$(database)/documents/chats/$(chatId)).data.participant1 == request.auth.uid ||
+           get(/databases/$(database)/documents/chats/$(chatId)).data.participant2 == request.auth.uid) &&
+          isValidChatMessage(incoming(), messageId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidChatId(chatId) && isValidId(messageId) && isVerified() &&
+          existing().senderUid == request.auth.uid;
+      }
+    }
+  }
+}
